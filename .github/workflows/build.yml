@@ -1,0 +1,112 @@
+name: Build
+
+# Every pull request and every push to main is tested and built.
+# On a pull request from this repository two labels do more, once that passed:
+#   merge    merges it
+#   release  merges it, then builds the signed APK and publishes it as the
+#            release v<versionName> (needs the signing secrets, see README)
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, labeled]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    if: github.event.action != 'labeled' || github.event.label.name == 'merge' || github.event.label.name == 'release'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 17
+          cache: gradle
+      - run: ./gradlew :app:testDebugUnitTest :app:assembleRelease
+      - if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-report
+          path: app/build/reports/tests
+
+  merge:
+    needs: build
+    if: >-
+      github.event.action == 'labeled' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event.pull_request.base.ref == 'main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      PR: ${{ github.event.pull_request.number }}
+      HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+    steps:
+      - uses: actions/checkout@v5
+      # Before merging, so a release that cannot work leaves the pull request open.
+      - name: Check that a release is possible
+        if: github.event.label.name == 'release'
+        env:
+          KEY: ${{ secrets.SIGNING_KEY_BASE64 }}
+          PASSWORD: ${{ secrets.SIGNING_PASSWORD }}
+        run: |
+          if [ -z "$KEY" ] || [ -z "$PASSWORD" ]; then
+            echo "::error::The signing secrets are missing. Run tools/make-signing-key.sh once."
+            exit 1
+          fi
+          version=$(sed -n 's/^ *versionName = "\(.*\)"/\1/p' app/build.gradle.kts)
+          if gh release view "v$version" >/dev/null 2>&1; then
+            echo "::error::v$version is already released. Raise versionName and versionCode."
+            exit 1
+          fi
+      - name: Merge
+        run: |
+          if [ "$(gh pr view "$PR" --json isDraft --jq .isDraft)" = true ]; then gh pr ready "$PR"; fi
+          gh pr merge "$PR" --merge --match-head-commit "$HEAD_SHA"
+
+  release:
+    needs: merge
+    if: github.event.label.name == 'release'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: main
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 17
+          cache: gradle
+      - name: Build the signed APK
+        env:
+          KEY: ${{ secrets.SIGNING_KEY_BASE64 }}
+          PASSWORD: ${{ secrets.SIGNING_PASSWORD }}
+        run: |
+          printf %s "$KEY" | base64 -d > "$RUNNER_TEMP/yume.jks"
+          {
+            echo "storeFile=$RUNNER_TEMP/yume.jks"
+            echo "storePassword=$PASSWORD"
+            echo "keyAlias=yume"
+            echo "keyPassword=$PASSWORD"
+          } > keystore.properties
+          ./gradlew :app:assembleRelease
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(sed -n 's/^ *versionName = "\(.*\)"/\1/p' app/build.gradle.kts)
+          apk="Yume-Fork-$version.apk"
+          cp app/build/outputs/apk/release/app-release.apk "$apk"
+          gh release create "v$version" "$apk" --target "$(git rev-parse HEAD)" --title "Yume Fork $version" --generate-notes
+      - if: always()
+        run: rm -f keystore.properties "$RUNNER_TEMP/yume.jks"

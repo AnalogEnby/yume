@@ -23,6 +23,7 @@ object AppSettings {
         accent = p.getString("accent", accent) ?: accent
         motionFiltering = p.getFloat("motionFiltering", motionFiltering)
         prediction = p.getBoolean("prediction", prediction)
+        fingerPainting = p.getBoolean("fingerPainting", fingerPainting)
         quickShapeHoldMs = p.getInt("quickShapeHoldMs", quickShapeHoldMs)
         eyedropperHoldMs = p.getInt("eyedropperHoldMs", eyedropperHoldMs)
         twoFingerUndo = p.getBoolean("twoFingerUndo", twoFingerUndo)
@@ -80,6 +81,14 @@ object AppSettings {
     var prediction by mutableStateOf(true)
         private set
     fun setPredictionValue(v: Boolean) { prediction = v; put { putBoolean("prediction", v) } }
+
+    /**
+     * Whether a finger paints, in every project that does not say otherwise
+     * (Actions, Finger painting: see [com.yume.app.engine.DrawingEngine.fingerPaint]).
+     */
+    var fingerPainting by mutableStateOf(true)
+        private set
+    fun setFingerPaintingValue(v: Boolean) { fingerPainting = v; put { putBoolean("fingerPainting", v) } }
 
     /** How long the pen rests before QuickShape snaps. */
     var quickShapeHoldMs by mutableIntStateOf(450)

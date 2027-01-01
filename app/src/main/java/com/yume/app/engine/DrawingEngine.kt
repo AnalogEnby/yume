@@ -114,7 +114,11 @@ class DrawingEngine(val width: Int, val height: Int) {
     @Volatile var activeMs: Long = 0L
 
     /** Document settings beyond the core manifest, as one JSON object. */
+    /** Finger painting in this document; null follows the app's setting. */
+    @Volatile var fingerPaint: Boolean? = null
+
     fun extrasJson(): String = org.json.JSONObject().apply {
+        fingerPaint?.let { put("fingerPaint", it) }
         put("guides", guides.toJson())
         put("radial", symmetryRadial)
         if (patternMode != 0) put("pattern", patternMode)
@@ -150,6 +154,7 @@ class DrawingEngine(val width: Int, val height: Int) {
     fun loadExtras(json: String?) {
         if (json.isNullOrBlank()) return
         val o = runCatching { org.json.JSONObject(json) }.getOrNull() ?: return
+        fingerPaint = if (o.has("fingerPaint")) o.optBoolean("fingerPaint", true) else null
         guides.load(o.optJSONObject("guides"))
         symmetryRadial = o.optInt("radial", 0).let { if (it < 2) 0 else it.coerceAtMost(32) }
         patternMode = o.optInt("pattern", 0).coerceIn(0, 3)
