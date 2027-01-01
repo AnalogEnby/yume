@@ -97,8 +97,9 @@ private val GUIDE = listOf(
         listOf(
             GuideItem("Brush Studio groups", "Sketching, Inking, Calligraphy, Painting, Airbrushing, Textures, Elements…"),
             GuideItem("Long-press a brush", "Add it to (or remove it from) ★ Favorites"),
+            GuideItem("Imported sets", "Every imported collection has its own group, after the built-in ones"),
             GuideItem("Recent", "The brushes you painted with last"),
-            GuideItem("More settings → Import brushes…", "Procreate .brush / .brushset, Photoshop .abr, Clip Studio .sut / .sutg, GIMP .gbr, images; several files at once"),
+            GuideItem("More settings → Import brushes…", "Procreate .brush / .brushset / .brushlibrary, Photoshop .abr, Clip Studio .sut / .sutg, GIMP .gbr, images; several files at once"),
             GuideItem("More settings → Dual brush", "Give a brush a second tip: paint shows only where that tip goes, or everywhere but there"),
             GuideItem("Side rail sliders", "Brush size and opacity; drag the rail by its handle to move it")
         )
@@ -132,7 +133,7 @@ private val GUIDE = listOf(
             GuideItem("Card menu (… or long-press)", "Pin to the top, rename, export .yume, duplicate or delete"),
             GuideItem("New canvas", "Pick a shape and a resolution up to 16K, or type a size"),
             GuideItem("Open .yume", "Open a Yume Lab project file, exactly as it was saved"),
-            GuideItem("Import…", "Open a Photoshop .psd, or bring back an older backup .zip"),
+            GuideItem("Import…", "Bring in pictures, Photoshop .psd files and .yume projects, several at once (long-press a file to pick more)"),
             GuideItem("Actions → Export", "A .yume project, PNG, JPEG, WebP, PDF, PSD, OpenRaster, timelapse video, or share")
         )
     ),

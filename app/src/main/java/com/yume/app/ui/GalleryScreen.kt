@@ -199,16 +199,12 @@ fun GalleryScreen(store: ProjectStore, onOpenProject: (String) -> Unit) {
     }
     val restoreContext = androidx.compose.ui.platform.LocalContext.current
     /**
-     * Brings a file in: a Photoshop document becomes a new artwork, a `.yume`
-     * file (or an older backup zip) the project it holds. [openAfter]: open it
-     * right away (Open .yume, a file handed over by a file manager).
+     * Brings a file in: a picture or a Photoshop document becomes a new
+     * artwork, a `.yume` file (or an older backup zip) the project it holds.
+     * Returns the new project's id (null: it failed) and what to tell.
      */
-    fun importFile(uri: android.net.Uri, openAfter: Boolean) {
-        scope.launch {
-            galleryNote = if (openAfter) "Opening…" else "Importing…"
+    suspend fun importOne(uri: android.net.Uri): Pair<String?, String> {
             var opened: String? = null
-            // A Photoshop document becomes a new artwork; anything else is
-            // read as a Yume backup.
             val note = withContext(Dispatchers.IO) {
                 val tmp = java.io.File(store.cacheRoot(), "import-${System.nanoTime()}")
                 try {
@@ -227,6 +223,17 @@ fun GalleryScreen(store: ProjectStore, onOpenProject: (String) -> Unit) {
                         } catch (e: com.yume.app.data.PsdException) {
                             e.message ?: "That PSD could not be opened"
                         }
+                    } else if (com.yume.app.data.ImageImport.isImage(tmp)) {
+                        val title = displayName(restoreContext, uri)
+                            ?.substringBeforeLast('.')?.ifBlank { null } ?: "Imported picture"
+                        try {
+                            val r = com.yume.app.data.ImageImport.importAsProject(store, tmp, title)
+                            withContext(Dispatchers.Main) { fileNew(r.id) }
+                            opened = r.id
+                            "Opened “$title”" + if (r.reduced) ", reduced to ${r.width} × ${r.height}" else ""
+                        } catch (e: com.yume.app.data.ImageImportException) {
+                            e.message ?: "That picture could not be opened"
+                        }
                     } else {
                         // An older backup (.zip) says it was restored; a .yume
                         // file opens under its own name.
@@ -237,7 +244,7 @@ fun GalleryScreen(store: ProjectStore, onOpenProject: (String) -> Unit) {
                         if (id != null) withContext(Dispatchers.Main) { fileNew(id) }
                         opened = id
                         when {
-                            id == null -> "That file is not a Yume Lab project (.yume) or a PSD"
+                            id == null -> "That file is not a picture, a PSD or a Yume Lab project (.yume)"
                             isBackup -> "Project restored"
                             else -> "Opened “${store.projectName(id) ?: "project"}”"
                         }
@@ -246,15 +253,49 @@ fun GalleryScreen(store: ProjectStore, onOpenProject: (String) -> Unit) {
                     tmp.delete()
                 }
             }
+            return opened to note
+    }
+    /** One file; [openAfter]: open it right away (Open .yume, a file handed over by a file manager). */
+    fun importFile(uri: android.net.Uri, openAfter: Boolean) {
+        scope.launch {
+            galleryNote = if (openAfter) "Opening…" else "Importing…"
+            val (id, note) = importOne(uri)
             galleryNote = note
             refresh++
-            val id = opened
             if (openAfter && id != null) onOpenProject(id)
         }
     }
+    // Several files: one after the other, behind a dialog (leaving the gallery would end it).
+    var importing by remember { mutableStateOf<Pair<Int, Int>?>(null) }
+    var importStop by remember { mutableStateOf(false) }
+    fun importFiles(uris: List<android.net.Uri>) {
+        if (uris.size == 1) return importFile(uris[0], openAfter = false)
+        if (uris.isEmpty() || importing != null) return
+        importStop = false
+        scope.launch {
+            var done = 0
+            var failed = 0
+            var firstError: String? = null
+            try {
+                for ((i, uri) in uris.withIndex()) {
+                    if (importStop) break
+                    importing = i + 1 to uris.size
+                    val (id, note) = importOne(uri)
+                    if (id != null) done++ else {
+                        failed++
+                        if (firstError == null) firstError = note
+                    }
+                }
+            } finally {
+                importing = null
+                refresh++
+            }
+            galleryNote = "Imported $done of ${uris.size}" + if (failed > 0) ". $failed failed: $firstError" else ""
+        }
+    }
     val restoreLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
-        androidx.activity.result.contract.ActivityResultContracts.OpenDocument()
-    ) { uri -> if (uri != null) importFile(uri, openAfter = false) }
+        androidx.activity.result.contract.ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris -> importFiles(uris) }
     val openYumeLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
         androidx.activity.result.contract.ActivityResultContracts.OpenDocument()
     ) { uri -> if (uri != null) importFile(uri, openAfter = true) }
@@ -626,6 +667,16 @@ fun GalleryScreen(store: ProjectStore, onOpenProject: (String) -> Unit) {
                 }
             }
             Spacer(Modifier.height(6.dp))
+        }
+    }
+
+    importing?.let { (at, of) ->
+        androidx.compose.ui.window.Dialog(onDismissRequest = {}) {
+            PanelCard(Modifier.width(260.dp)) {
+                Text("Importing $at of $of…", style = MaterialTheme.typography.titleMedium, color = YumeColors.text)
+                Spacer(Modifier.height(10.dp))
+                SmallButton(if (importStop) "Stopping…" else "Stop", enabled = !importStop) { importStop = true }
+            }
         }
     }
 
@@ -1538,8 +1589,9 @@ object IncomingFile {
     var uri by mutableStateOf<android.net.Uri?>(null)
 }
 
-/** What Import… offers: Yume Lab projects (and older backups) and Photoshop documents. */
+/** What Import… offers: pictures, Yume Lab projects (and older backups) and Photoshop documents. */
 private val IMPORT_TYPES = arrayOf(
+    "image/*",
     com.yume.app.data.YumeFile.MIME, "application/zip", "application/octet-stream", "image/vnd.adobe.photoshop",
     "application/x-photoshop", "image/x-photoshop", "application/photoshop", "image/psd", "application/psd"
 )
