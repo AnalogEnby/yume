@@ -996,29 +996,21 @@ fun ValueBadge(text: String, modifier: Modifier = Modifier) {
 fun formatPercent(value: Float): String = "${(value * 100f).roundToInt()}%"
 
 /**
- * Swallows pointer input so floating chrome never lets a stroke fall through to
- * the canvas underneath. Children of the same subtree still receive events
- * first, so buttons keep working.
+ * Keeps a stroke from falling through floating chrome to the canvas underneath.
+ *
+ * It must not consume anything. A button's tap is given up as soon as someone
+ * else consumes one of its events, and a pen sends move events all the time it
+ * is down (pressure, tilt, jitter), where a finger's tap often has none: a bar
+ * that consumed them worked with a finger and ignored most taps of the pen.
  */
-fun Modifier.blockCanvasTouches(): Modifier = this.pointerInput(Unit) {
-    awaitEachGesture {
-        val down = awaitFirstDown(requireUnconsumed = false)
-        down.consume()
-        while (true) {
-            val event = awaitPointerEvent()
-            event.changes.forEach { it.consume() }
-            if (event.changes.none { it.pressed }) break
-        }
-    }
-}
+fun Modifier.blockCanvasTouches(): Modifier = claimCanvasTouches()
 
 /**
  * Claims pointer input for a floating panel so the canvas SurfaceView behind it
  * never receives the gesture, but deliberately consumes nothing: scroll
  * containers, sliders and buttons inside the panel keep working normally.
  *
- * [blockCanvasTouches] cannot be used on scrollable panels — consuming every
- * change cancels the scroll container's own drag detection.
+ * Consuming would cancel a scroll container's drag and a button's tap.
  */
 fun Modifier.claimCanvasTouches(): Modifier = this.pointerInput(Unit) {
     awaitPointerEventScope {
