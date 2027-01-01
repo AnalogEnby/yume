@@ -421,27 +421,37 @@ fun BrushExtras(preset: BrushPreset, session: DrawingSession) {
                 val all = ArrayList<BrushPreset>()
                 val notes = ArrayList<String>()
                 for (uri in uris) {
-                    val bytes = runCatching {
-                        context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
-                    }.getOrNull()
-                    if (bytes == null) {
-                        notes.add("A file could not be opened.")
-                        continue
+                    // A library can be hundreds of MB: read from a file, never whole in memory.
+                    val tmp = java.io.File.createTempFile("import-", ".brushes", context.cacheDir)
+                    try {
+                        val copied = runCatching {
+                            context.contentResolver.openInputStream(uri)?.use { i -> tmp.outputStream().use { i.copyTo(it) } } != null
+                        }.getOrDefault(false)
+                        if (!copied) {
+                            notes.add("A file could not be opened.")
+                            continue
+                        }
+                        // Yume's own brush file (JSON) first, then other apps' formats.
+                        val own = if (tmp.inputStream().use { it.read() } != '{'.code) emptyList()
+                        else runCatching { BrushPresetFile.import(tmp.readText()) }.getOrNull().orEmpty()
+                        if (own.isNotEmpty()) {
+                            all.addAll(own)
+                            notes.add("Imported ${own.size} brush${if (own.size == 1) "" else "es"}.")
+                            continue
+                        }
+                        val name = runCatching {
+                            context.contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)
+                                ?.use { c -> if (c.moveToFirst()) c.getString(0) else null }
+                        }.getOrNull() ?: uri.lastPathSegment ?: "Imported"
+                        val before = all.size
+                        val r = com.yume.app.engine.ForeignBrushes.import(tmp, name, context.cacheDir) { n ->
+                            note = "Importing… ${before + n} brushes. Keep this panel open."
+                        }
+                        all.addAll(r.presets)
+                        notes.add(r.note)
+                    } finally {
+                        tmp.delete()
                     }
-                    // Yume's own brush file first, then other apps' formats.
-                    val own = runCatching { BrushPresetFile.import(bytes.decodeToString()) }.getOrNull().orEmpty()
-                    if (own.isNotEmpty()) {
-                        all.addAll(own)
-                        notes.add("Imported ${own.size} brush${if (own.size == 1) "" else "es"}.")
-                        continue
-                    }
-                    val name = runCatching {
-                        context.contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)
-                            ?.use { c -> if (c.moveToFirst()) c.getString(0) else null }
-                    }.getOrNull() ?: uri.lastPathSegment ?: "Imported"
-                    val r = com.yume.app.engine.ForeignBrushes.import(bytes, name, context.cacheDir)
-                    all.addAll(r.presets)
-                    notes.add(r.note)
                 }
                 val msg = if (uris.size == 1) notes.firstOrNull().orEmpty()
                 else "Imported ${all.size} brush${if (all.size == 1) "" else "es"} from ${uris.size} files." +
@@ -451,7 +461,7 @@ fun BrushExtras(preset: BrushPreset, session: DrawingSession) {
             }
             if (list.isNotEmpty()) {
                 session.importPresets(list)
-                com.yume.app.data.BrushPrefs.chooseGroup("Imported")
+                com.yume.app.data.BrushPrefs.chooseGroup(list.first().group.ifEmpty { "Custom" })
             }
             note = message
         }

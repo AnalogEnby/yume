@@ -2,19 +2,17 @@ package com.yume.app.engine
 
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
-import java.io.ByteArrayInputStream
 import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.UUID
-import java.util.zip.ZipInputStream
 import kotlin.math.max
 import kotlin.math.min
 
 /**
  * Brushes from other apps, turned into Yume presets:
  *
- * - Procreate `.brush` / `.brushset`: the shape and grain images, plus the
+ * - Procreate `.brush` / `.brushset` / `.brushlibrary`: the shape and grain images, plus the
  *   name, spacing, size, opacity, jitter and pressure response read from the
  *   brush's settings archive.
  * - Photoshop `.abr` (versions 1, 2, 6 to 10): every sampled tip; spacing
@@ -31,17 +29,40 @@ import kotlin.math.min
 object ForeignBrushes {
     class Result(val presets: List<BrushPreset>, val note: String)
 
+    /** Reads [file] (named [fileName]); [onBrush] hears how many brushes a set or library has given so far. */
+    fun import(file: File, fileName: String, scratch: File, onBrush: (Int) -> Unit = {}): Result {
+        val head = ByteArray(8)
+        val n = file.inputStream().use { it.read(head) }
+        if (n < 8 || !isZip(head)) return import(file.readBytes(), fileName, scratch)
+        return runCatching { procreate(file, baseName(fileName), scratch, onBrush) }.getOrElse { unreadable(it) }
+    }
+
+    private fun unreadable(e: Throwable) =
+        Result(emptyList(), "That brush file could not be read (${e.message ?: e.javaClass.simpleName}).")
+
     fun import(bytes: ByteArray, fileName: String, scratch: File): Result {
+        if (isZip(bytes)) {
+            val tmp = File.createTempFile("brushes-", ".zip", scratch)
+            try {
+                tmp.writeBytes(bytes)
+                return import(tmp, fileName, scratch)
+            } finally {
+                tmp.delete()
+            }
+        }
         val lower = fileName.lowercase()
         return runCatching {
             when {
-                isZip(bytes) -> procreate(bytes, baseName(fileName))
                 isSqlite(bytes) -> clipStudio(bytes, baseName(fileName), scratch)
                 lower.endsWith(".gbr") || isGbr(bytes) -> gimp(bytes, baseName(fileName))
                 lower.endsWith(".abr") || isAbr(bytes) -> photoshop(bytes, baseName(fileName))
                 else -> image(bytes, baseName(fileName))
             }
-        }.getOrElse { Result(emptyList(), "That brush file could not be read (${it.message ?: it.javaClass.simpleName}).") }
+        }.getOrElse { unreadable(it) }.let { r ->
+            // A file of several brushes is a collection, named after the file.
+            if (r.presets.size < 2) r
+            else Result(r.presets.map { it.copy(group = collection(baseName(fileName))) }, r.note)
+        }
     }
 
     // ------------------------------------------------------------- helpers
@@ -376,81 +397,206 @@ object ForeignBrushes {
 
     // ------------------------------------------------------------- Procreate
 
-    private fun procreate(bytes: ByteArray, name: String): Result {
-        // Group the archive's files by folder: a .brush is one folder (the
-        // root), a .brushset one folder per brush.
-        val folders = LinkedHashMap<String, HashMap<String, ByteArray>>()
-        ZipInputStream(ByteArrayInputStream(bytes)).use { zip ->
-            while (true) {
-                val e = zip.nextEntry ?: break
-                if (e.isDirectory) continue
-                val path = e.name.replace('\\', '/')
-                val dir = path.substringBeforeLast('/', "")
-                val file = path.substringAfterLast('/')
-                if (file.startsWith(".")) continue
-                val data = zip.readBytes()
-                if (data.size > 64 * 1024 * 1024) continue
-                folders.getOrPut(dir) { HashMap() }[file] = data
-            }
+    private const val MAX_ENTRY = 64L * 1024 * 1024
+
+    /** What an archive being read has given so far (archives hold archives). */
+    private class Haul(val scratch: File, val onBrush: (Int) -> Unit) {
+        val presets = ArrayList<BrushPreset>()
+        var unread = 0
+        fun add(p: BrushPreset) {
+            presets.add(p)
+            onBrush(presets.size)
         }
-        val out = ArrayList<BrushPreset>()
-        // Each brush folder carries a Reset/ copy (its original settings) and
-        // a QuickLook/ preview: neither is a brush of its own.
-        folders.keys.removeAll { d -> d.split('/').any { it == "Reset" || it == "QuickLook" } }
-        val anyBrush = folders.values.any { it.containsKey("Brush.archive") || it.containsKey("Shape.png") }
-        // The set's own order (brushset.plist lists the folders).
-        val order = folders[""]?.get("brushset.plist")?.let { plist ->
-            Regex("<string>([0-9A-Fa-f-]{36})</string>").findAll(plist.decodeToString()).map { it.groupValues[1] }.toList()
-        }.orEmpty()
-        val ordered = folders.entries.sortedBy { (d, _) -> order.indexOf(d).let { if (it < 0) Int.MAX_VALUE else it } }
-        for ((dir, files) in ordered) {
-            val shape = files["Shape.png"]
-            val grain = files["Grain.png"]
-            val archive = files["Brush.archive"]
-            if (shape == null && archive == null) {
-                if (anyBrush) continue
+    }
+
+    /**
+     * Procreate's archives, told apart by what is in them:
+     *
+     * - `.brush`: one brush's files at the root.
+     * - `.brushset`: a folder per brush and a `brushset.plist` with the set's
+     *   name and order; since Procreate 5.4, `.brush` files instead.
+     * - `.brushlibrary`: a folder per set, holding either of those.
+     *
+     * Every set becomes a Brush Studio group of its own; a lone `.brush` goes
+     * to "Imported".
+     */
+    private fun procreate(file: File, name: String, scratch: File, onBrush: (Int) -> Unit): Result {
+        val haul = Haul(scratch, onBrush)
+        readArchive(file, name, null, haul, 0)
+        val out = haul.presets
+        if (out.isEmpty()) return Result(emptyList(), "No brushes found in that file.")
+        val sets = out.map { it.group }.distinct().size
+        val note = "Imported ${out.size} Procreate brush${if (out.size == 1) "" else "es"}" +
+            (if (sets > 1) " in $sets sets." else ".") +
+            if (haul.unread > 0) " ${haul.unread} could not be read." else ""
+        return Result(out, note)
+    }
+
+    /** [set]: the collection the brushes belong to unless the archive says otherwise (null: none yet). */
+    private fun readArchive(file: File, name: String, set: String?, haul: Haul, depth: Int) {
+        java.util.zip.ZipFile(file).use { zip ->
+            val entries = LinkedHashMap<String, java.util.zip.ZipEntry>()
+            for (e in zip.entries()) {
+                val parts = e.name.replace('\\', '/').split('/').filter { it.isNotEmpty() }
+                // Each brush folder carries a Reset copy (its original settings)
+                // and a QuickLook preview: neither is a brush of its own.
+                if (e.isDirectory || parts.isEmpty() ||
+                    parts.any { it.startsWith(".") || it == "__MACOSX" || it == "Reset" || it == "QuickLook" }
+                ) continue
+                entries[parts.joinToString("/")] = e
+            }
+            fun read(path: String): ByteArray? {
+                val e = entries[path] ?: return null
+                if (e.size > MAX_ENTRY) return null
+                return zip.getInputStream(e).use { it.readBytes() }
+            }
+            fun join(dir: String, f: String) = if (dir.isEmpty()) f else "$dir/$f"
+            fun parent(path: String) = path.substringBeforeLast('/', "")
+
+            val brushDirs = entries.keys.filter { it.substringAfterLast('/') in BRUSH_FILES }.mapTo(LinkedHashSet()) { parent(it) }
+            // A folder inside a brush is the second tip of a dual brush.
+            brushDirs.removeAll { d ->
+                generateSequence(d.takeIf { it.isNotEmpty() }?.let(::parent)) { p -> p.takeIf { it.isNotEmpty() }?.let(::parent) }
+                    .any { it in brushDirs }
+            }
+            val nested = entries.keys.filter { it.lowercase().let { n -> NESTED.any(n::endsWith) } }
+            if (brushDirs.isEmpty() && nested.isEmpty()) {
                 // A zip of plain tip images.
-                for ((f, data) in files) {
-                    if (!f.lowercase().let { it.endsWith(".png") || it.endsWith(".jpg") || it.endsWith(".jpeg") }) continue
-                    out += image(data, f.substringBeforeLast('.')).presets
+                for (path in entries.keys) {
+                    if (!path.lowercase().let { it.endsWith(".png") || it.endsWith(".jpg") || it.endsWith(".jpeg") }) continue
+                    val data = read(path) ?: continue
+                    image(data, baseName(path)).presets.forEach { haul.add(it.copy(group = collection(set ?: name))) }
                 }
-                continue
+                return
             }
-            val shapeBmp = shape?.let { BitmapFactory.decodeByteArray(it, 0, it.size) }
-            val grainBmp = grain?.let { BitmapFactory.decodeByteArray(it, 0, it.size) }
-            // Procreate tips and grains: white is paint.
-            val shapeId = storeShape(shapeBmp?.let { coverageOf(grey(it), it.width, it.height) })
-            val grainId = storeGrain(grainBmp?.let { g ->
-                val v = grey(g)
-                val px = IntArray(v.size) { (v[it] shl 24) or 0x00FFFFFF }
-                Bitmap.createBitmap(px, g.width, g.height, Bitmap.Config.ARGB_8888)
-            })
-            val settings = archive?.let { runCatching { Bplist.keyedRoot(it) }.getOrNull() }.orEmpty()
-            fun num(key: String): Float? = (settings[key] as? Number)?.toFloat()
-            val title = (settings["name"] as? String)?.takeIf { it.isNotBlank() }
-                ?: if (dir.isEmpty()) name else "$name ${out.size + 1}"
-            var p = newPreset(title, shapeId = shapeId, grainId = grainId, spacing = num("plotSpacing") ?: 0.1f)
-            num("paintOpacity")?.let { p = p.copy(opacity = it.coerceIn(0.05f, 1f)) }
-            // Size: the slider (0..1) between the brush's own min and max
-            // (both in hundreds of pixels).
-            num("paintSize")?.let { ps ->
-                val mx = num("maxSize") ?: 2f
-                val mn = num("minSize") ?: 0.01f
-                p = p.copy(size = ((mn + (mx - mn) * ps) * 100f).coerceIn(2f, 900f))
+
+            val plists = entries.keys.filter { it.substringAfterLast('/') == "brushset.plist" }
+                .associate { p -> parent(p) to (read(p)?.let(::setInfo) ?: SetInfo(null, emptyList())) }
+            /** The set a brush lying in folder [dir] belongs to. */
+            fun setOf(dir: String): String {
+                var d = dir
+                while (true) {
+                    plists[d]?.let { info ->
+                        return info.name ?: d.substringAfterLast('/').ifEmpty { set ?: name }
+                    }
+                    if (d.isEmpty()) break
+                    d = parent(d)
+                }
+                return dir.substringAfterLast('/').ifEmpty { set ?: name }
             }
-            num("plotJitter")?.let { p = p.copy(jitter = it.coerceIn(0f, 1f)) }
-            num("plotSmoothing")?.let { p = p.copy(smoothing = it.coerceIn(0f, 1f)) }
-            num("dynamicsPressureSize")?.let { p = p.copy(pressureSize = it.coerceIn(0f, 1f)) }
-            num("dynamicsPressureOpacity")?.let { p = p.copy(pressureOpacity = it.coerceIn(0f, 1f)) }
-            num("shapeRotation")?.let { p = p.copy(rotation = it * 360f) }
-            if (settings["shapeRandomise"] == true) p = p.copy(rotationMode = 3)
-            if (settings["shapeOrientation"] is Number && (settings["shapeOrientation"] as Number).toInt() == 1) p = p.copy(rotationMode = 1)
-            if (grainId.isEmpty()) p = p.copy(grain = 0f)
-            if (shapeId.isEmpty()) p = p.copy(hardness = 0.85f)
-            out.add(p)
+
+            val order = plists.values.flatMap { it.order }.withIndex().associate { (i, id) -> id.uppercase() to i }
+            for (dir in brushDirs.sortedBy { order[it.substringAfterLast('/').uppercase()] ?: Int.MAX_VALUE }) {
+                // A file that is one brush has no set of its own.
+                val group = if (dir.isEmpty()) set else setOf(parent(dir))
+                haul.attempt {
+                    brush(
+                        { f -> read(join(dir, f)) },
+                        if (dir.isEmpty()) name else "$name ${haul.presets.size + 1}"
+                    ).copy(group = group?.let(::collection) ?: IMPORTED)
+                }
+            }
+            if (depth >= 3) return
+            for (path in nested) {
+                val tmp = File.createTempFile("brush-", ".zip", haul.scratch)
+                try {
+                    haul.attempt {
+                        zip.getInputStream(entries.getValue(path)).use { i -> tmp.outputStream().use { i.copyTo(it) } }
+                        // A set inside an archive goes by its own name; a brush by its folder's.
+                        val own = if (path.lowercase().endsWith(".brush")) setOf(parent(path)) else baseName(path)
+                        readArchive(tmp, baseName(path), own, haul, depth + 1)
+                        null
+                    }
+                } finally {
+                    tmp.delete()
+                }
+            }
         }
-        return if (out.isEmpty()) Result(emptyList(), "No brushes found in that file.")
-        else Result(out, "Imported ${out.size} Procreate brush${if (out.size == 1) "" else "es"}.")
+    }
+
+    private val BRUSH_FILES = setOf("Brush.archive", "Shape.png")
+    private val NESTED = listOf(".brush", ".brushset", ".brushlibrary")
+    private const val IMPORTED = "Imported"
+
+    /** One damaged (or far too large) brush does not lose the others. */
+    private inline fun Haul.attempt(block: () -> BrushPreset?) {
+        try {
+            block()?.let(::add)
+        } catch (e: Exception) {
+            unread++
+        } catch (e: OutOfMemoryError) {
+            unread++
+        }
+    }
+
+    /**
+     * A collection's name as a Brush Studio group. A built-in group's name is
+     * marked: those groups also decide how their brushes paint.
+     */
+    internal fun collection(raw: String): String {
+        val n = java.text.Normalizer.normalize(raw, java.text.Normalizer.Form.NFC).trim().take(40).trim()
+        val taken = BrushLibrary.groupOrder + com.yume.app.data.BrushPrefs.run { listOf(FAVORITES, RECENT, ALL) }
+        return when {
+            n.isEmpty() -> IMPORTED
+            n == IMPORTED -> n
+            taken.any { it.equals(n, ignoreCase = true) } -> "$n (imported)"
+            else -> n
+        }
+    }
+
+    private class SetInfo(val name: String?, val order: List<String>)
+
+    /** A `brushset.plist`, XML or binary: the set's name and its brushes' folders in order. */
+    private fun setInfo(plist: ByteArray): SetInfo {
+        if (plist.size > 6 && String(plist, 0, 6, Charsets.US_ASCII) == "bplist") {
+            val root = runCatching { Bplist.plainRoot(plist) }.getOrNull() ?: return SetInfo(null, emptyList())
+            return SetInfo(
+                (root["name"] as? String)?.takeIf { it.isNotBlank() },
+                (root["brushes"] as? List<*>).orEmpty().filterIsInstance<String>()
+            )
+        }
+        val text = plist.decodeToString()
+        val name = Regex("<key>name</key>\\s*<string>([^<]*)</string>").find(text)?.groupValues?.get(1)
+            ?.replace("&lt;", "<")?.replace("&gt;", ">")?.replace("&quot;", "\"")?.replace("&apos;", "'")?.replace("&amp;", "&")
+        return SetInfo(
+            name?.takeIf { it.isNotBlank() },
+            Regex("<string>([0-9A-Fa-f-]{36})</string>").findAll(text).map { it.groupValues[1] }.toList()
+        )
+    }
+
+    /** One brush from its folder's files ([read] gives one by name). */
+    private fun brush(read: (String) -> ByteArray?, fallbackName: String): BrushPreset {
+        // Procreate tips and grains: white is paint.
+        val shapeId = storeShape(read("Shape.png")?.let { BitmapFactory.decodeByteArray(it, 0, it.size) }
+            ?.let { coverageOf(grey(it), it.width, it.height) })
+        val grainId = storeGrain(read("Grain.png")?.let { BitmapFactory.decodeByteArray(it, 0, it.size) }?.let { g ->
+            val v = grey(g)
+            val px = IntArray(v.size) { (v[it] shl 24) or 0x00FFFFFF }
+            Bitmap.createBitmap(px, g.width, g.height, Bitmap.Config.ARGB_8888)
+        })
+        val settings = read("Brush.archive")?.let { runCatching { Bplist.keyedRoot(it) }.getOrNull() }.orEmpty()
+        fun num(key: String): Float? = (settings[key] as? Number)?.toFloat()
+        val title = (settings["name"] as? String)?.takeIf { it.isNotBlank() }
+            ?: fallbackName
+        var p = newPreset(title, shapeId = shapeId, grainId = grainId, spacing = num("plotSpacing") ?: 0.1f)
+        num("paintOpacity")?.let { p = p.copy(opacity = it.coerceIn(0.05f, 1f)) }
+        // Size: the slider (0..1) between the brush's own min and max
+        // (both in hundreds of pixels).
+        num("paintSize")?.let { ps ->
+            val mx = num("maxSize") ?: 2f
+            val mn = num("minSize") ?: 0.01f
+            p = p.copy(size = ((mn + (mx - mn) * ps) * 100f).coerceIn(2f, 900f))
+        }
+        num("plotJitter")?.let { p = p.copy(jitter = it.coerceIn(0f, 1f)) }
+        num("plotSmoothing")?.let { p = p.copy(smoothing = it.coerceIn(0f, 1f)) }
+        num("dynamicsPressureSize")?.let { p = p.copy(pressureSize = it.coerceIn(0f, 1f)) }
+        num("dynamicsPressureOpacity")?.let { p = p.copy(pressureOpacity = it.coerceIn(0f, 1f)) }
+        num("shapeRotation")?.let { p = p.copy(rotation = it * 360f) }
+        if (settings["shapeRandomise"] == true) p = p.copy(rotationMode = 3)
+        if (settings["shapeOrientation"] is Number && (settings["shapeOrientation"] as Number).toInt() == 1) p = p.copy(rotationMode = 1)
+        if (grainId.isEmpty()) p = p.copy(grain = 0f)
+        if (shapeId.isEmpty()) p = p.copy(hardness = 0.85f)
+        return p
     }
 
     // ------------------------------------------------------------- Clip Studio
@@ -687,6 +833,9 @@ internal object Bplist {
         }
         return out
     }
+
+    /** A plain (not keyed) property list whose root is a dictionary. */
+    fun plainRoot(data: ByteArray): Map<*, *> = parse(data)[topIndex] as? Map<*, *> ?: emptyMap<Any?, Any?>()
 
     class Uid(val v: Int)
 
