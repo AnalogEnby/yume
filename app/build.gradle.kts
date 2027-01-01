@@ -11,11 +11,12 @@ android {
     compileSdk = 36
 
     defaultConfig {
-        applicationId = "com.yume.app"
+        // The fork's own id, so it installs beside the original Yume Lab.
+        applicationId = "com.analogenby.yume"
         minSdk = 29
         targetSdk = 36
-        versionCode = 12
-        versionName = "1.7.0"
+        versionCode = 13
+        versionName = "1.7.0-fork.1"
         // Shown in Settings > About: which commit and when this build was made.
         val gitSha = runCatching {
             providers.exec { commandLine("git", "rev-parse", "--short", "HEAD") }
@@ -79,6 +80,8 @@ android {
     }
 
 
+    testOptions { unitTests.isIncludeAndroidResources = true }
+
     buildFeatures {
         compose = true
         buildConfig = true
@@ -133,6 +136,12 @@ dependencies {
     implementation("com.microsoft.onnxruntime:onnxruntime-android-qnn:1.29.0")
 
     debugImplementation("androidx.compose.ui:ui-tooling")
+
+    testImplementation("junit:junit:4.13.2")
+    testImplementation("org.robolectric:robolectric:4.14.1")
+    testImplementation("androidx.test:core:1.6.1")
+    testImplementation("androidx.compose.ui:ui-test-junit4")
+    debugImplementation("androidx.compose.ui:ui-test-manifest")
 }
 
 kotlin {

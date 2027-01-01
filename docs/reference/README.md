@@ -876,8 +876,7 @@ testing on a device but is rejected by Google Play. Cloud backup excludes
 paintings (they exceed Android's 25 MB cloud-backup limit); device-to-device
 transfer keeps everything, and the gallery's Back up… writes a full zip.
 
-`gradle.properties` pins `org.gradle.java.home`; if your JDK lives elsewhere,
-override it or set `JAVA_HOME` before invoking the wrapper.
+The build runs on the JDK in `JAVA_HOME` (17 or 21).
 
 ---
 

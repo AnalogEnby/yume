@@ -22,6 +22,26 @@
 
 ---
 
+## This fork
+
+A fork of [samncg/yume-lab](https://github.com/samncg/yume-lab). It installs
+beside the original as **Yume Fork** and adds:
+
+- **Finger painting off for good**: a setting for the whole app (Settings,
+  Drawing), and a switch in each project (Actions) that is saved with it.
+- **Toolbar buttons take a pen's tap** as reliably as a finger's.
+- **Procreate `.brushlibrary` files**, and a Brush Studio group of its own for
+  every imported collection.
+- **Import several files at once** in the gallery, pictures (PNG, JPEG, WebP…)
+  included.
+
+The two apps do not share artworks: export them as `.yume` in one and import
+them in the other.
+
+**Releases**: a pull request labelled `merge` is merged once its build passes;
+labelled `release` it is also published as a signed APK. That needs the
+repository secrets `tools/make-signing-key.sh` creates (run it once).
+
 ## Why Yume Lab
 
 Yume Lab (夢, "dream") is a drawing and painting app for a pen or a finger, on
@@ -56,7 +76,7 @@ glass, and every gesture, button and default can be changed in Settings.
 - **Brush Studio** with a live stroke preview: size, opacity, flow, hardness,
   spacing, grain, jitter, pressure curves, tilt, velocity, colour dynamics,
   tapers, rough edges, bristles, wet edges, wet mix and blend mode.
-- **Import** Procreate (`.brush`, `.brushset`), Photoshop (`.abr`), Clip Studio
+- **Import** Procreate (`.brush`, `.brushset`, `.brushlibrary`), Photoshop (`.abr`), Clip Studio
   Paint (`.sut`, `.sutg`) and GIMP (`.gbr`) brushes, several files at once.
 - The hover cursor is the exact first dab of your stroke: shape, angle, size at
   the lightest pressure and blend mode.
