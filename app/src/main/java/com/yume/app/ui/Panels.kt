@@ -3083,7 +3083,7 @@ fun ActionsPanel(
             ToggleRow(Glyph.Brush, "QuickShape hold", state.quickShape) {
                 session.setQuickShape(it)
             }
-            ToggleRow(Glyph.Droplet, "Finger painting", state.fingerPaint) {
+            ToggleRow(Glyph.Droplet, "Finger painting (this project)", state.fingerPaint ?: com.yume.app.data.AppSettings.fingerPainting) {
                 session.setFingerPainting(it)
             }
             ToggleRow(Glyph.Wand, "Eyedropper: current layer", state.eyedropperLayerOnly) {

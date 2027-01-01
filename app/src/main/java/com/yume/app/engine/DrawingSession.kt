@@ -317,7 +317,8 @@ class DrawingSession(
     @Volatile var presets: List<BrushPreset> = BrushLibrary.defaults
     @Volatile var activePresetId: String = "studio-pen"
     @Volatile var color: Int = Color.BLACK
-    @Volatile var fingerPaint: Boolean = true
+    /** This project's own choice, or the app's setting while it has none. */
+    val fingerPaint: Boolean get() = engine.fingerPaint ?: com.yume.app.data.AppSettings.fingerPainting
     @Volatile var selectionShape: SelectionShape = SelectionShape.Lasso
     @Volatile var selectionOp: SelectionOp = SelectionOp.Replace
     @Volatile var chromeVisible: Boolean = true
@@ -6116,9 +6117,13 @@ class DrawingSession(
         requestState()
     }
 
+    /** Finger painting for this project only; it is saved with it. */
     fun setFingerPainting(value: Boolean) {
-        fingerPaint = value
-        requestState()
+        engine.fingerPaint = value
+        post {
+            touchProperties()
+            requestState()
+        }
     }
 
     /**
@@ -7986,7 +7991,7 @@ class DrawingSession(
             backgroundColor = engine.backgroundColor,
             zoom = view.zoomFactor(),
             rotation = view.rotationDeg,
-            fingerPaint = fingerPaint,
+            fingerPaint = engine.fingerPaint,
             chromeVisible = chromeVisible,
             eyedropperActive = picking
         )

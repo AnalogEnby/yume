@@ -128,7 +128,8 @@ data class EditorUiState(
     val backgroundColor: Int = 0xFFFFFFFF.toInt(),
     val zoom: Float = 1f,
     val rotation: Float = 0f,
-    val fingerPaint: Boolean = true,
+    /** This project's own finger painting choice; null follows the app's setting. */
+    val fingerPaint: Boolean? = null,
     val chromeVisible: Boolean = true,
     val eyedropperActive: Boolean = false,
     val eyedropperLayerOnly: Boolean = false,

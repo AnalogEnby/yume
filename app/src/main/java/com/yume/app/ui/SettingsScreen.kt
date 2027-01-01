@@ -288,6 +288,13 @@ private fun AppearanceTab() {
 
 @Composable
 private fun DrawingTab() {
+    ToggleRow(Glyph.Droplet, "Finger painting", AppSettings.fingerPainting) {
+        AppSettings.setFingerPaintingValue(it)
+    }
+    Hint(
+        "Off: only the pen paints; fingers still pan, zoom and use the buttons. A project where you " +
+            "set it yourself (Actions, Finger painting) keeps its own choice."
+    )
     YumeSlider(
         value = AppSettings.motionFiltering,
         onChange = { AppSettings.setMotionFilteringValue(it) },
